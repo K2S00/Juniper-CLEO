@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e9eee7">
+  <title>CLEO — Career Linkage & Engagement Organizer</title>
+  <meta name="description" content="A more human way to navigate your career.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell" id="app" data-theme="forest">
+    <header class="topbar">
+      <a class="brand" href="#" data-page="home">
+        <span class="brand-mark">C</span>
+        <span><strong>CLEO<span class="brand-period">.</span></strong><small>Career Linkage &amp; Engagement Organizer</small></span>
+      </a>
+      <div class="top-actions">
+        <span class="local-status"><span></span> Your private workspace</span>
+        <select id="themeSelect" aria-label="Choose appearance">
+          <option value="forest">Forest</option><option value="editorial">Editorial</option><option value="modern">Modern</option><option value="warm">Warm &amp; gentle</option>
+        </select>
+      </div>
+    </header>
+    <section class="welcome">
+      <div class="welcome-art" id="cleoAvatar">
+        <img src="assets/cleo.webp" alt="Cleo, your tortoiseshell career companion" class="cleo-image" id="cleoImage">
+        <span class="cleo-mood" id="cleoMood" aria-live="polite">♡</span>
+      </div>
+      <div class="welcome-copy">
+        <span class="eyebrow">YOUR CAREER COMPANION</span>
+        <h2 id="greeting">A little progress goes a long way.</h2>
+        <p id="cleoMessage">One opportunity at a time. I'll help you keep the details together.</p>
+      </div>
+      <div class="welcome-decoration">✳</div>
+    </section>
+    <div class="workspace">
+      <aside class="sidebar">
+        <span class="nav-label">WORKSPACE</span>
+        <button class="nav-item active" data-page="home"><span>⌂</span> Overview</button>
+        <button class="nav-item" data-page="contacts"><span>▤</span> Rolodex</button>
+        <button class="nav-item" data-page="companies"><span>▦</span> Companies</button>
+        <button class="nav-item" data-page="applications"><span>▣</span> Applications</button>
+        <button class="nav-item" data-page="outreach"><span>✉</span> Outreach</button>
+        <div class="sidebar-bottom"><span class="nav-label">YOUR APPROACH</span><p>Small steps. Meaningful connections. Your pace.</p><span class="cleo-signature">A little help from Cleo ♡</span></div>
+      </aside>
+      <main class="main-content" id="mainContent" aria-live="polite"><div class="loading">Getting things ready…</div></main>
+    </div>
+    <nav class="mobile-nav">
+      <button class="active" data-page="home"><span>⌂</span>Home</button>
+      <button data-page="contacts"><span>▤</span>People</button>
+      <button data-page="companies"><span>▦</span>Companies</button>
+      <button data-page="applications"><span>▣</span>Jobs</button>
+      <button data-page="outreach"><span>✉</span>Outreach</button>
+    </nav>
+    <footer class="app-footer"><span>CLEO — Making the job search more human.</span><span>Built with a little attitude. ♡</span></footer>
+  </div>
+  <dialog class="modal" id="recordModal">
+    <div class="modal-heading"><div><span class="eyebrow" id="modalEyebrow">YOUR WORKSPACE</span><h2 id="modalTitle">Add a record</h2></div><button type="button" class="icon-button" id="modalClose" aria-label="Close">×</button></div>
+    <form id="recordForm"><div id="modalBody" class="modal-body"></div><div class="modal-footer"><button type="button" class="button button-quiet" id="modalCancel">Cancel</button><button type="submit" class="button button-primary" id="modalSave">Save changes</button></div></form>
+  </dialog>
+  <div class="toast" id="toast" role="status"></div>
+</body>
+</html>
