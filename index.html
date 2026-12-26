@@ -18,6 +18,7 @@
   <script src="js/rolodex.js" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#mainContent">Skip to your workspace</a>
   <div class="app-shell" id="app" data-theme="forest">
     <header class="topbar">
       <a class="brand" href="#" data-page="home">
@@ -32,6 +33,7 @@
       </div>
     </header>
     <div class="sample-bar" id="sampleBar" hidden></div>
+    <div class="notice" id="notice" role="status" hidden></div>
     <section class="welcome">
       <div class="welcome-art" id="cleoAvatar">
         <img src="assets/cleo.webp" alt="Cleo, your tortoiseshell career companion" class="cleo-image" id="cleoImage">
@@ -45,7 +47,7 @@
       <div class="welcome-decoration">✳</div>
     </section>
     <div class="workspace">
-      <aside class="sidebar">
+      <aside class="sidebar" aria-label="Workspace">
         <span class="nav-label">WORKSPACE</span>
         <button class="button button-primary nav-log" data-action="log">+ Log it</button>
         <button class="nav-item active" data-page="today"><span>☀</span> Today</button>
@@ -56,7 +58,7 @@
         <button class="nav-item" data-page="outreach"><span>✉</span> Outreach</button>
         <div class="sidebar-bottom"><span class="nav-label">YOUR APPROACH</span><p>Small steps. Meaningful connections. Your pace.</p><span class="cleo-signature">A little help from Cleo ♡</span></div>
       </aside>
-      <main class="main-content" id="mainContent" aria-live="polite"><div class="loading">Getting things ready…</div></main>
+      <main class="main-content" id="mainContent" tabindex="-1"><div class="loading">Getting things ready…</div></main>
     </div>
     <nav class="mobile-nav" aria-label="Main">
       <button class="active" data-page="today"><span>☀</span>Today</button>
@@ -67,7 +69,7 @@
     </nav>
     <footer class="app-footer"><span>CLEO — Making the job search more human.</span><span>Built with a little attitude. ♡</span></footer>
   </div>
-  <dialog class="modal" id="recordModal">
+  <dialog class="modal" id="recordModal" aria-labelledby="modalTitle">
     <div class="modal-heading"><div><span class="eyebrow" id="modalEyebrow">YOUR WORKSPACE</span><h2 id="modalTitle">Add a record</h2></div><button type="button" class="icon-button" id="modalClose" aria-label="Close">×</button></div>
     <form id="recordForm"><div id="modalBody" class="modal-body"></div><div class="modal-footer"><button type="button" class="button button-quiet" id="modalCancel">Cancel</button><button type="submit" class="button button-primary" id="modalSave">Save changes</button></div></form>
   </dialog>

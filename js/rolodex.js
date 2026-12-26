@@ -54,13 +54,22 @@ function rolodexActions(id) {
     "rest": () => openRest(id),
     "no-reply": () => markNoReply(id),
     "undo": () => undoChange(),
+    "make-room": () => makeRoom(),
+    "backup-now": () => downloadBackup(),
+    "older-bring": () => bringOlder(),
+    "older-skip": () => skipOlder(),
+    "conflicts": () => openConflicts(),
     "more": () => openMore(),
     "sample-switch": () => switchSample(),
     "sample-reset": () => resetSample()
   };
 }
 function markNav() {
-  $$("[data-page]").forEach(b => { b.classList.toggle("active", b.dataset.page === currentPage); });
+  $$("[data-page]").forEach(b => {
+    const here = b.dataset.page === currentPage;
+    b.classList.toggle("active", here);
+    if (here && b.closest("nav, aside")) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
   $("#app").dataset.view = currentPage;
 }
 
@@ -93,7 +102,7 @@ function refresh() {
 const place = a => a.group ? a.label : a.due ? "Follow-up scheduled" : "Nothing needed now";
 function nextLine(a) {
   if (a.waitUntil) return "Wait for their answer until " + shortDate(a.waitUntil);
-  if (a.next) return `${a.next.action || "Follow up"}, ${shortDate(a.due)}`;
+  if (a.next) return `${a.next.action || "Follow up"}${a.due ? ", " + shortDate(a.due) : ", no date yet"}`;
   return a.todo || "Nothing scheduled";
 }
 function changeStrip(onPerson) {
@@ -115,8 +124,8 @@ function renderToday() {
   const people = data.contacts.map(c => ({ c, a: assessPerson(c) }));
   const inGroup = (...keys) => people.filter(p => keys.includes(p.a.group))
     .sort((x, y) => R.GROUPS[x.a.group].order - R.GROUPS[y.a.group].order || String(x.a.since).localeCompare(String(y.a.since)));
-  const urgent = inGroup("overdue", "wrote"), due = inGroup("today"), decide = inGroup("decide");
-  const total = urgent.length + due.length + decide.length;
+  const urgent = inGroup("overdue", "wrote"), due = inGroup("today"), undated = inGroup("undated"), decide = inGroup("decide");
+  const total = urgent.length + due.length + undated.length + decide.length;
   const recent = data.outreach.filter(o => R.isDate(o.date) && o.date <= today()).sort(newest).slice(0, 5);
   const [y, m, d] = today().split("-").map(Number);
   const dateLine = new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
@@ -131,12 +140,14 @@ function renderToday() {
       <div class="find-row">
         <input type="search" id="findAnything" class="form-control" placeholder="Find a person or company" aria-label="Find a person or company" autocomplete="off">
       </div>
+      <p class="sr-only" role="status" id="findCount"></p>
       <div id="findResults" class="find-results"></div>
       <div id="todayLists">
         ${data.contacts.length ? "" : emptyState("Start with one person.", "Add someone you want to stay in touch with.") +
           `<button class="button button-primary" data-action="add-contact">+ Add a person</button>`}
         ${todaySection("Reply or catch up", urgent)}
         ${todaySection("Due today", due)}
+        ${todaySection("Follow-up needed", undated, "You marked these without a date. Choose one, or mark it done.")}
         ${todaySection("Your call", decide, "No reply yet. Follow up, or let them rest.")}
         ${quietSection(inGroup("quiet", "waiting", "resting", "reconcile"))}
         ${recent.length ? `<div class="section-heading"><h3>Recent activity</h3>
@@ -158,6 +169,7 @@ function todayCard({ c, a }) {
     overdue: [button("Log it", "log", c.id, "primary"), button("Done", "finish-follow", c.id), button("Move", "set-follow", c.id)],
     today: [button("Log it", "log", c.id, "primary"), button("Done", "finish-follow", c.id), button("Move", "set-follow", c.id)],
     wrote: [button("Log my reply", "log-reply", c.id, "primary"), button("No reply needed", "no-reply", c.id)],
+    undated: [button("Log it", "log", c.id, "primary"), button("Set a date", "set-follow", c.id), button("Done", "finish-follow", c.id)],
     decide: [button("Follow up", "set-follow", c.id, "primary"), button("Let it rest", "rest", c.id), button("Log it", "log", c.id)]
   }[a.group] || [];
   const said = a.group === "wrote" && a.theirs?.notes ? `<p class="quote">${esc(a.theirs.notes)}</p>` : "";
@@ -197,9 +209,10 @@ const personText = c => [c.name, c.title, c.email, c.category, c.notes, c.person
 function showFound(q) {
   const box = $("#findResults");
   $("#todayLists").hidden = !!q.trim();
-  if (!q.trim()) { box.innerHTML = ""; return; }
+  if (!q.trim()) { box.innerHTML = ""; $("#findCount").textContent = ""; return; }
   const people = data.contacts.filter(c => matches(personText(c), q)).slice(0, 12);
   const companies = data.companies.filter(c => matches([c.name, c.industry, c.notes].join(" "), q)).slice(0, 6);
+  $("#findCount").textContent = `${people.length + companies.length} found`;
   box.innerHTML = people.map(c => `<button class="quiet-row" data-action="person" data-id="${esc(c.id)}">
       <strong>${esc(c.name)}</strong><small>${esc([c.title, contactCompanies(c).map(x => x.name).join(", ")].filter(Boolean).join(", "))}</small></button>`).join("") +
     companies.map(c => `<button class="quiet-row" data-action="open-company" data-id="${esc(c.id)}">
@@ -222,6 +235,7 @@ function viewContact(id) {
     overdue: button("Done", "finish-follow", id) + button("Move follow-up", "set-follow", id),
     today: button("Done", "finish-follow", id) + button("Move follow-up", "set-follow", id),
     wrote: button("No reply needed", "no-reply", id) + button("Set follow-up", "set-follow", id),
+    undated: button("Set a date", "set-follow", id) + button("Done", "finish-follow", id),
     decide: button("Set follow-up", "set-follow", id) + button("Let it rest", "rest", id),
     quiet: button("Set follow-up", "set-follow", id) + button("Let it rest", "rest", id)
   }[a.group] || button(a.due ? "Move follow-up" : "Set follow-up", "set-follow", id);
@@ -282,7 +296,8 @@ function timeline(id) {
 
 function openContactForm(id = null) {
   const c = id ? getContact(id) : {};
-  selectedPhoto = photoSrc(c.photo);
+  selectedPhoto = c.photo || "";
+  photoTouched = false;
   const linked = id ? normalizeCompanyIds(c) : [];
   openModal("contact", id ? "Edit person" : "Add a person", `
     <div class="form-grid">
@@ -299,7 +314,7 @@ function openContactForm(id = null) {
     </div>
     <details class="more-fields"><summary>More details</summary>
       <div class="profile-photo-control">
-        <div class="profile-photo-preview" id="contactPhotoPreview">${selectedPhoto ? `<img src="${selectedPhoto}" alt="">` : "<span>♙</span>"}</div>
+        <div class="profile-photo-preview" id="contactPhotoPreview">${photoSrc(selectedPhoto) ? `<img src="${photoSrc(selectedPhoto)}" alt="">` : "<span>♙</span>"}</div>
         <div class="profile-photo-actions"><strong>Contact photograph</strong>
           <button type="button" class="button button-secondary" id="chooseContactPhoto">Choose photo</button>
           <button type="button" class="button button-secondary" id="useContactCamera">Use camera</button>
@@ -325,7 +340,7 @@ function openContactForm(id = null) {
   $("#useContactCamera").onclick = () => $("#contactCameraInput").click();
   $("#contactPhotoInput").onchange = e => handleContactPhoto(e.target.files[0]);
   $("#contactCameraInput").onchange = e => handleContactPhoto(e.target.files[0]);
-  $("#removeContactPhoto").onclick = () => { selectedPhoto = ""; updateContactPhotoPreview(""); };
+  $("#removeContactPhoto").onclick = () => { selectedPhoto = ""; photoTouched = true; updateContactPhotoPreview(""); };
 }
 function contactCompanyIds(existing, values) {
   const ids = existing ? normalizeCompanyIds(existing) : [];
@@ -354,8 +369,8 @@ const LOG_TYPES = {
   "note": { label: "Note", type: "Note", options: [["personal", "About them"], ["professional", "About work"]] }
 };
 const FOLLOW_CHOICES = [["", "None"], ["1", "Tomorrow"], ["3", "3 days"], ["7", "1 week"], ["14", "2 weeks"], ["pick", "Pick a date"]];
-const pills = (name, options, selected) => `<div class="pills" role="radiogroup">${options.map(([v, label]) =>
-  `<label class="pill"><input type="radio" name="${name}" value="${esc(v)}" ${v === selected ? "checked" : ""}><span>${esc(label)}</span></label>`).join("")}</div>`;
+const pills = (name, label, options, selected) => `<div class="pills" role="radiogroup" aria-label="${esc(label)}">${options.map(([v, text]) =>
+  `<label class="pill"><input type="radio" name="${name}" value="${esc(v)}" ${v === selected ? "checked" : ""}><span>${esc(text)}</span></label>`).join("")}</div>`;
 
 function openLog(contactId = "", kind = "") {
   logDraft = { contactId, kind, direction: "", statusTouched: false };
@@ -393,15 +408,15 @@ function drawLog() {
   const topics = [...new Set(list.map(o => o.topic).filter(Boolean))];
   const now = new Date();
   body.innerHTML = `
-    ${pills("kind", Object.entries(LOG_TYPES).map(([k, t]) => [k, t.label]), logDraft.kind)}
+    ${pills("kind", "What kind of contact?", Object.entries(LOG_TYPES).map(([k, t]) => [k, t.label]), logDraft.kind)}
     <div id="logRest" ${logDraft.kind ? "" : "hidden"}>
       <div id="logDirection"></div>
       <label class="form-field">What happened?<textarea class="form-control" name="notes" rows="3" placeholder="A line is enough"></textarea></label>
       <label class="check" id="logWaitRow"><input type="checkbox" name="wait" checked><span></span></label>
-      ${a.next ? `<label class="check" id="logFinishRow"><input type="checkbox" name="finish" ${a.due <= today() ? "checked" : ""}><span>This finishes: ${esc(a.next.action || "Follow up")} (${esc(shortDate(a.due))})</span></label>` : ""}
+      ${a.next ? `<label class="check" id="logFinishRow"><input type="checkbox" name="finish" ${a.due <= today() ? "checked" : ""}><span>This finishes: ${esc(a.next.action || "Follow up")} (${esc(a.due ? shortDate(a.due) : "no date")})</span></label>` : ""}
       <div id="logActivityOnly">
-        ${topics.length ? `<div class="form-field">Which conversation?</div>${pills("topicPick", [["", "Main"], ...topics.map(t => [t, t])], a.theirs?.topic || "")}` : ""}
-        <div class="form-field">Follow up?</div>${pills("follow", FOLLOW_CHOICES, "")}
+        ${topics.length ? `<div class="form-field">Which conversation?</div>${pills("topicPick", "Which conversation?", [["", "Main"], ...topics.map(t => [t, t])], a.theirs?.topic || "")}` : ""}
+        <div class="form-field">Follow up?</div>${pills("follow", "Follow up?", FOLLOW_CHOICES, "")}
         <div id="logFollowMore" hidden><div class="form-grid">
           ${field("Date", "followDate", R.addDays(today(), 7), "date")}${field("What to do", "followAction", "Follow up with " + String(c.name).split(" ")[0])}</div></div>
         <details class="more-fields"><summary>Date, topic and status</summary><div class="form-grid">
@@ -423,7 +438,7 @@ function drawDirection() {
   const kind = LOG_TYPES[logDraft.kind], c = getContact(logDraft.contactId);
   const last = personActivities(c.id).filter(o => ["sent", "reply"].includes(o.direction)).sort(newest)[0];
   const first = logDraft.kind === "email-in" && last?.direction !== "sent" ? "received" : kind.options[0][0];
-  $("#logDirection").innerHTML = kind.options.length > 1 ? pills("direction", kind.options, first) : `<input type="hidden" name="direction" value="${first}">`;
+  $("#logDirection").innerHTML = kind.options.length > 1 ? pills("direction", "Who and how", kind.options, first) : `<input type="hidden" name="direction" value="${first}">`;
 }
 /* Reads the form, and works out the result with the real rules before anything is saved. */
 function readLog() {
@@ -464,6 +479,10 @@ function updateLog() {
   if (follow) follows.push(follow);
   const after = R.assess({ ...c, status }, [...personActivities(c.id), activity], follows, today(), data.settings);
   $("#logAfter").innerHTML = `<b>After saving:</b> ${esc(place(after))}. ${esc(nextLine(after))}${status !== (c.status || "Identified") ? `<br>Status becomes ${esc(status)}.` : ""}`;
+  /* It stays in view while there is room. With large text it moves below the form instead of covering it. */
+  const line = $("#logAfter");
+  line.classList.remove("in-flow");
+  line.classList.toggle("in-flow", line.offsetHeight > $("#modalBody").clientHeight * .25);
 }
 function saveLog(event) {
   event.preventDefault();
@@ -499,7 +518,9 @@ function closeFollowUp(contactId, status) {
   open.status = status;
   open.closedOn = today();
   const source = data.outreach.find(o => o.id === open.outreachId);
-  if (source) source.followUpDate = "";
+  if (!source) return;
+  source.followUpDate = "";
+  if (source.status === "Follow-up needed") source.status = "completed";
 }
 function finishFollowUp(id) {
   if (changePerson(id, "Marked done.", () => closeFollowUp(id, "Done"))) refresh();
@@ -554,11 +575,12 @@ function openMore() {
 }
 
 /* A question inside the page. Browser pop-ups are blocked in some places. */
-function askFirst(message, yes) {
+function askFirst(message, yes, no = "Keep it") {
   return new Promise(resolve => {
     const box = document.createElement("dialog");
     box.className = "modal ask";
-    box.innerHTML = `<p>${esc(message)}</p><div class="modal-footer"><button class="button button-quiet" value="">Keep it</button><button class="button button-primary" value="yes">${esc(yes)}</button></div>`;
+    box.setAttribute("aria-labelledby", "askText");
+    box.innerHTML = `<p id="askText">${esc(message)}</p><div class="modal-footer"><button class="button button-quiet" value="">${esc(no)}</button><button class="button button-primary" value="yes">${esc(yes)}</button></div>`;
     document.body.appendChild(box);
     $$("button", box).forEach(b => { b.onclick = () => box.close(b.value); });
     box.onclose = () => { box.remove(); resolve(box.returnValue === "yes"); };
@@ -592,6 +614,10 @@ function downloadText(text, name) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+function downloadBackup() {
+  downloadText(store.backup(data), `Juniper backup ${today()}.json`);
+  notify("Backup sent to your downloads.");
+}
 function bindDataSection() {
   $("#saveTiming").onclick = () => {
     const next = {};
@@ -603,7 +629,7 @@ function bindDataSection() {
     data.settings = { ...data.settings, ...next, newContactPriority: $("[name=newContactPriority]").value };
     if (saveData()) notify("Timing saved.");
   };
-  $("#backupSave").onclick = () => { downloadText(store.backup(data), `Juniper backup ${today()}.json`); notify("Backup sent to your downloads."); };
+  $("#backupSave").onclick = downloadBackup;
   $("#backupCopy").onclick = () => navigator.clipboard.writeText(store.backup(data)).then(() => notify("Backup copied."), () => notify("Copying was not allowed here."));
   bindRestore();
 }
@@ -643,6 +669,158 @@ function renderRecovery() {
   };
   bindRestore();
 }
+
+/* =========================================================
+   QUESTIONS ABOUT YOUR DATA: no room, an older window, or two different answers
+========================================================= */
+const BIG_PHOTO = 60000;
+const bigPhotos = () => [...data.contacts, data.profile].filter(x => JuniperStore.isPhoto(x.photo) && x.photo.length > BIG_PHOTO);
+const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+function showNotice() {
+  const box = $("#notice");
+  if (!box) return;
+  const older = !sampleUser && !storageProblem && store.olderChanges(data);
+  const waiting = data.conflicts?.length || 0;
+  let html = "";
+  if (storageProblem) html = "";
+  else if (storageFull) {
+    const n = bigPhotos().length;
+    html = `<p><b>Juniper can't save here right now.</b> This browser is out of space. What was saved before is still safe.</p>
+      <span>${n ? `<button class="button button-primary" data-action="make-room">Make room</button>` : ""}
+      <button class="button button-secondary" data-action="backup-now">Download backup</button></span>`;
+  } else if (older && older.total) {
+    const parts = [older.added.length && `${count(older.added.length, "new record")}`, older.changed.length && `${count(older.changed.length, "changed record")}`,
+      older.removed.length && `${count(older.removed.length, "deleted record")}`, older.profile.length && "profile changes"].filter(Boolean).join(", ");
+    html = `<p><b>An older Juniper window saved changes that are not here yet:</b> ${esc(parts)}. Close that window, then bring them in.</p>
+      <span><button class="button button-primary" data-action="older-bring">Bring them in</button>
+      <button class="button button-quiet" data-action="older-skip">Leave them out</button></span>`;
+  } else if (waiting) {
+    html = `<p><b>${count(waiting, "question")} about your data.</b> Something was changed in two places. Nothing was overwritten.</p>
+      <span><button class="button button-primary" data-action="conflicts">Choose</button></span>`;
+  }
+  if (box.dataset.shown !== html) { box.dataset.shown = html; box.innerHTML = html; }
+  box.hidden = !html;
+}
+async function makeRoom() {
+  const big = bigPhotos(), kept = big.every(x => store.olderHasPhoto(x.photo));
+  if (!await askFirst(`Keep smaller copies of ${count(big.length, "large photo")} here? ${kept
+    ? "The full-size ones stay in your earlier Juniper copy."
+    : "The full-size ones are replaced, so download a backup first if you want them."}`, "Use smaller copies", "Not now")) return;
+  for (const x of big) {
+    try { const small = await smallCopy(x.photo); if (small.length < x.photo.length) x.photo = small; } catch (e) { /* A photo this browser can't read stays as it is. */ }
+  }
+  if (saveData()) { refresh(); notify("There is room again. You can save."); }
+  else notify("There is still not enough space. Download a backup to keep your records safe.");
+}
+function bringOlder() {
+  const before = data.conflicts.length;
+  data = store.bringOlder(data);
+  if (!saveData()) return;
+  refresh();
+  const asked = data.conflicts.length - before;
+  notify(asked > 0 ? `Brought in. ${count(asked, "question")} for you.` : "Brought in.");
+}
+async function skipOlder() {
+  if (!await askFirst("Leave those changes out? They stay in the older copy, but Juniper won't offer them again.", "Leave them out", "Go back")) return;
+  data = store.skipOlder(data);
+  if (saveData()) notify("Left out.");
+}
+
+const AREA_NAMES = { contacts: "person", companies: "company", applications: "application", outreach: "conversation", followUps: "follow-up" };
+const DETAIL_NAMES = { name: "Name", title: "Job title", email: "Email", phone: "Phone", linkedin: "LinkedIn", website: "Website", location: "Location",
+  relationship: "Relationship", notes: "Notes", personalNotes: "Personal notes", photo: "Photo", status: "Status", priority: "Priority", nextReviewDate: "Look again on",
+  whyThisPerson: "Why this person", whatToCheck: "What needs correcting", source: "Source", category: "Category", role: "Job title", companyId: "Company", contactId: "Person",
+  submitted: "Application date", jobUrl: "Job posting", industry: "Industry", verification: "Verification", subject: "Subject", type: "Type", date: "Date", time: "Time",
+  followUpDate: "Follow-up date", topic: "Topic", due: "Follow-up date", action: "What to do", direction: "Who wrote", replyNeeded: "Needs a reply",
+  noReplyDays: "Days before No reply, decide", goneQuietDays: "Days before Gone quiet", soonDays: "Days that count as coming soon", newContactPriority: "Priority for new people" };
+const HIDDEN_DETAILS = ["order", "closedOn", "enteredBy", "contactName"];
+const LONG_DETAILS = ["notes", "personalNotes", "whyThisPerson", "whatToCheck", "bio", "careerHistory", "additionalNotes"];
+const detailName = k => DETAIL_NAMES[k] || k.replace(/([A-Z])/g, " $1").toLowerCase().replace(/^./, x => x.toUpperCase());
+function detailValue(k, v) {
+  if (k === "photo") return photoSrc(v) ? `<img class="conflict-photo" src="${photoSrc(v)}" alt="Photo">` : "No photo";
+  if (v === undefined || v === "" || v === null) return "Empty";
+  if (k === "companyId") return esc(getCompany(v)?.name || "Company not linked");
+  if (k === "contactId") return esc(contactName(v));
+  if (k === "status") return esc(statusLabel(v));
+  if (k === "direction") return esc(DIRECTION_LABELS[v] || "Recorded");
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (typeof v === "object") return "Changed";
+  return esc(R.niceDate(String(v)) || v);
+}
+function conflictTitle(c) {
+  if (c.area === "profile") return "Your profile";
+  if (c.area === "settings") return "Reminder timing";
+  const r = (data[c.area] || []).find(x => x.id === c.recordId);
+  const who = c.area === "outreach" || c.area === "followUps" ? [r && outreachContactName(r), r && (r.subject || r.action || r.type)].filter(Boolean).join(", ") : r?.name || r?.role;
+  return who || "A " + AREA_NAMES[c.area];
+}
+function openConflicts() {
+  const c = data.conflicts[0];
+  if (!c) { closeModal(); return; }
+  const older = c.from === "older", left = data.conflicts.length;
+  let body;
+  if (c.kind === "fields") {
+    const keys = Object.keys(c.second).filter(k => !HIDDEN_DETAILS.includes(k));
+    const side = (title, values) => `<div class="conflict-side"><h3>${title}</h3><dl>${keys.map(k => `<div><dt>${esc(detailName(k))}</dt><dd>${detailValue(k, values[k])}</dd></div>`).join("")}</dl></div>`;
+    body = `<p>The same detail was changed in two places. Which one is right?</p>
+      <div class="conflict-sides">${side(older ? "In this Juniper" : "Saved first", c.first)}${side(older ? "In the older window" : "Saved second", c.second)}</div>
+      <div class="card-actions"><button type="button" class="button button-secondary" data-pick="first">Use ${older ? "this Juniper's" : "the first"}</button>
+      <button type="button" class="button button-secondary" data-pick="second">Use ${older ? "the older window's" : "the second"}</button>
+      ${keys.every(k => LONG_DETAILS.includes(k)) ? `<button type="button" class="button button-secondary" data-pick="both">Keep both</button>` : ""}</div>`;
+  } else {
+    body = `<p>This ${AREA_NAMES[c.area]} was deleted in ${older ? "an older window" : "one window"}, but is still used in ${older ? "this one" : "another"}. Juniper kept it.</p>
+      <div class="card-actions"><button type="button" class="button button-secondary" data-pick="keep">Keep it</button>
+      <button type="button" class="button button-quiet" data-pick="delete">Delete it</button></div>`;
+  }
+  openModal("conflict", conflictTitle(c), `<p class="count">${count(left, "question")} left</p>${body}`, null, { save: false });
+  $("#modalCancel").textContent = "Decide later";
+  $$("[data-pick]", $("#modalBody")).forEach(b => { b.onclick = () => {
+    const done = JuniperStore.resolveConflict(data, c.id, b.dataset.pick);
+    if (done?.remove && AREA_NAMES[c.area]) removeRecord(c.area, c.recordId);
+    if (!saveData()) return;
+    if (data.conflicts.length) { openConflicts(); $("#modalClose").focus(); return; }
+    closeModal();
+    if (detailView && !data[{ contact: "contacts", company: "companies", application: "applications", outreach: "outreach" }[detailView.type]].some(r => r.id === detailView.id)) detailView = null;
+    render();
+    notify("All sorted.");
+  }; });
+}
+
+/* =========================================================
+   FOCUS: after a screen changes, keyboard and screen reader users land somewhere useful
+========================================================= */
+let nextFocus = null, shownChange = null;
+function focusNext(action, id) { nextFocus = `[data-action="${action}"][data-id="${CSS.escape(id)}"]`; }
+function focusHeading() {
+  const h = $("#mainContent h1");
+  if (h) h.focus({ preventScroll: true });
+}
+function settleFocus() {
+  const main = $("#mainContent"), h = $("h1", main);
+  if (h) { h.tabIndex = -1; document.title = `${h.textContent.trim().replace(/\.$/, "")} | CLEO`; }
+  const wanted = nextFocus;
+  nextFocus = null;
+  if (!watchFocus.on || $("dialog[open]")) return;
+  const strip = $(".change-strip", main), found = wanted && $$(wanted, main).find(e => e.tabIndex >= 0);
+  if (strip && lastChange !== shownChange) { shownChange = lastChange; strip.tabIndex = -1; strip.focus({ preventScroll: true }); return; }
+  if (found) { found.focus(); return; }
+  if (document.activeElement && document.activeElement !== document.body) return;
+  focusHeading();
+}
+function watchFocus() {
+  document.addEventListener("click", e => {
+    const b = e.target.closest("#mainContent [data-action][data-id]");
+    if (b && b.dataset.action !== "back-list") focusNext(b.dataset.action, b.dataset.id);
+  }, true);
+  new MutationObserver(settleFocus).observe($("#mainContent"), { childList: true });
+  settleFocus();
+  watchFocus.on = true;
+}
+/* A picture this browser can't draw is replaced by a plain mark. The saved photo is not changed. */
+document.addEventListener("error", e => {
+  const img = e.target;
+  if (img.tagName === "IMG" && /^data:/.test(img.src)) img.replaceWith(Object.assign(document.createElement("span"), { textContent: "♙", title: "This browser can't show this photo. It is still saved." }));
+}, true);
 
 /* =========================================================
    MADE-UP PEOPLE

@@ -17,6 +17,7 @@
     overdue: { order: 1, label: "Overdue", action: true },
     wrote: { order: 2, label: "They wrote, reply", action: true },
     today: { order: 3, label: "Due today", action: true },
+    undated: { order: 3.5, label: "Follow-up needed", action: true },
     decide: { order: 4, label: "No reply, decide", action: true },
     quiet: { order: 5, label: "Gone quiet", action: false },
     waiting: { order: 6, label: "Waiting on them", action: false },
@@ -59,15 +60,16 @@
   }
 
   function nextFollowUp(followUps) {
-    return (followUps || []).filter(f => f.status === "Open" && isDate(f.due))
-      .sort((a, b) => a.due.localeCompare(b.due))[0] || null;
+    const open = (followUps || []).filter(f => f.status === "Open");
+    /* A follow-up without a date still counts. Dated ones come first. */
+    return open.filter(f => isDate(f.due)).sort((a, b) => a.due.localeCompare(b.due))[0] || open[0] || null;
   }
 
   function assess(contact, activities, followUps, today, settings) {
     const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
     const list = usable(activities);
     const next = nextFollowUp(followUps);
-    const due = next ? next.due : "";
+    const due = next && isDate(next.due) ? next.due : "";
     const last = list.reduce((max, a) => a.date > max ? a.date : max, "");
     const theirs = unanswered(list);
     const status = contact.status || "Identified";
@@ -92,6 +94,9 @@
       group = "wrote";
       why = `They wrote last, on ${niceDate(theirs.date)}. No follow-up is set`;
       todo = "Reply, or mark No reply needed";
+    } else if (next) {
+      group = "undated"; todo = next.action || "Follow up";
+      why = "You marked a follow-up as needed, with no date";
     } else {
       if (status === "Awaiting response") group = last && ago < s.noReplyDays ? "waiting" : "decide";
       else if (resting === "Medium" && last && ago >= s.goneQuietDays) group = "quiet";

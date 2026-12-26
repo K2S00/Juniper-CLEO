@@ -37,6 +37,7 @@ const store = sampleUser
   ? JuniperStore.open(browserStorage, "juniper.sample." + sampleUser)
   : JuniperStore.open(browserStorage, JuniperStore.MAIN_KEY, { legacyKey: JuniperStore.LEGACY_KEY });
 let storageProblem = null;
+let storageFull = false;
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -48,6 +49,7 @@ let modalKind = null;
 let editingId = null;
 let selectedPhoto = "";
 let selectedProfilePhoto = "";
+let photoTouched = false;
 let activeRecognition = null;
 let pendingQuickEntry = null;
 let toastTimer;
@@ -68,28 +70,39 @@ function loadData() {
     const made = store.save(JuniperStore.normalize(JuniperSamples.build(sampleUser, R.localDate(), R)));
     return made.data;
   }
+  /* The move is saved straight away, so a browser without enough room says so before anything is typed. */
+  if (result.older) {
+    const moved = store.save(result.data);
+    storageFull = moved.reason === "storage";
+    return moved.data;
+  }
   return result.data;
 }
 
 function saveData() {
   const result = store.save(data);
   data = result.data;
+  storageFull = result.reason === "storage";
+  showNotice();
+  if (result.asked) notify("Saved. Something was also changed in another window, so Juniper has a question for you.");
   if (!result.ok) {
     notify(result.reason === "unreadable"
       ? "Not saved. Your saved data needs attention first."
-      : "Not saved. This browser's storage may be full.");
+      : "Not saved. This browser is out of space for Juniper.");
   }
   return result.ok;
 }
 
 /* Another tab saved. Show its changes unless something is being typed here. */
 window.addEventListener("storage", event => {
+  if (event.key === JuniperStore.LEGACY_KEY) { showNotice(); return; }
   if (event.key !== store.key || storageProblem) return;
   const active = document.activeElement;
   const typing = active && /INPUT|TEXTAREA/.test(active.tagName) && active.value;
   if ($("#recordModal")?.open || typing) return;
   data = loadData();
   render();
+  showNotice();
 });
 
 function normalizeCompanyIds(c) {
@@ -107,7 +120,7 @@ function esc(v = "") {
 
 /* Photos are only shown when they really are pictures. */
 function photoSrc(v) {
-  return /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v || "") ? v : "";
+  return JuniperStore.isPhoto(v) ? v : "";
 }
 
 function notify(message) {
@@ -195,12 +208,9 @@ function navigate(page) {
   detailView = null;
   lastChange = null;
   closeModal();
-
-  $$("[data-page]").forEach(b =>
-    b.classList.toggle("active", b.dataset.page === page)
-  );
-
+  markNav();
   render();
+  focusHeading();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -233,7 +243,7 @@ document.addEventListener("click", event => {
     "add-outreach": () => openOutreachForm(),
     "edit-outreach": () => openOutreachForm(id),
     "view-outreach": () => viewOutreach(id),
-    "back-list": () => { detailView = null; lastChange = null; render(); },
+    "back-list": () => { if (detailView) focusNext(`view-${detailView.type}`, detailView.id); detailView = null; lastChange = null; render(); },
     "delete-contact": () => deleteRecord("contacts", id),
     "delete-company": () => deleteRecord("companies", id),
     "delete-application": () => deleteRecord("applications", id),
@@ -296,8 +306,7 @@ function emptyState(title, description) {
 
 function renderHome() {
   const followups = data.followUps.filter(f =>
-    f.status === "Open" && f.due && f.due <= today()).length +
-    data.outreach.filter(o => o.status === "Follow-up needed" && !o.followUpDate).length;
+    f.status === "Open" && (!f.due || f.due <= today())).length;
 
   const recent = [...data.applications]
 
@@ -322,7 +331,7 @@ function renderHome() {
         <h3>Just tell Cleo what happened.</h3>
         <p>Talk naturally. Cleo will organize the details for your approval.</p>
         <textarea class="form-control" id="quickEntryText"
-          placeholder="Tell Cleo what happened in your own words..."></textarea>
+          aria-label="Tell Cleo what happened" placeholder="Tell Cleo what happened in your own words..."></textarea>
         <div class="quick-entry-actions">
           <span class="form-help">Nothing saves without your approval.</span>
           <button class="button button-primary" data-action="quick-entry">
@@ -540,6 +549,7 @@ function select(label, name, options, selected = "") {
 function openProfileForm() {
   const p = data.profile;
   selectedProfilePhoto = p.photo || "";
+  photoTouched = false;
 
   openModal("profile", "Your personal profile", `
     <p class="form-help">This is your information. You can change it whenever you want. You don't need to complete every field.</p>
@@ -612,6 +622,7 @@ function openProfileForm() {
   $("#profileCameraInput").onchange = e => handleProfilePhoto(e.target.files[0]);
   $("#removeProfilePhoto").onclick = () => {
     selectedProfilePhoto = "";
+    photoTouched = true;
     updateProfilePhotoPreview("");
   };
 }
@@ -849,7 +860,7 @@ function renderContacts() {
         "Remember the people behind the opportunities.",
         "Add contact", "add-contact")}
       <div class="search-row">
-        <input type="search" id="contactSearch" class="form-control"
+        <input type="search" id="contactSearch" aria-label="Find someone" class="form-control"
           placeholder="Find someone by name, company or role...">
         <span>${contacts.length} contacts</span>
       </div>
@@ -867,6 +878,11 @@ function renderContacts() {
   };
 }
 
+/* The name is the real button. It covers the whole card, for a finger, a mouse, a keyboard or a screen reader. */
+function cardButton(label, action, id) {
+  return `<strong><button type="button" class="card-open" data-action="${action}" data-id="${esc(id)}">${esc(label)}</button></strong>`;
+}
+
 function contactCard(c) {
   const companies = contactCompanies(c);
   return `
@@ -875,11 +891,11 @@ function contactCard(c) {
         ${photoSrc(c.photo) ? `<img src="${photoSrc(c.photo)}" alt="">` : "♙"}
       </div>
       <div class="record-info">
-        <strong>${esc(c.name || "Unnamed contact")}</strong>
+        ${cardButton(c.name || "Unnamed contact", "view-contact", c.id)}
         <p>${esc(c.title || "Role not recorded")}</p>
         <small>${companies.map(company => esc(company.name)).join(" · ") || "No company linked"}</small>
       </div>
-      <span class="record-arrow">→</span>
+      <span class="record-arrow" aria-hidden="true">→</span>
     </article>`;
 }
 
@@ -892,18 +908,7 @@ async function shrinkPhoto(file) {
   }
   const url = URL.createObjectURL(file);
   try {
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    const scale = Math.min(1, 320 / Math.max(image.naturalWidth, image.naturalHeight));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const pen = canvas.getContext("2d");
-    pen.fillStyle = "#fff";
-    pen.fillRect(0, 0, canvas.width, canvas.height);
-    pen.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/jpeg", .82);
+    return await smallCopy(url);
   } catch (e) {
     notify("That photo could not be read. Try a JPEG or PNG.");
     return "";
@@ -912,10 +917,26 @@ async function shrinkPhoto(file) {
   }
 }
 
+async function smallCopy(src) {
+  const image = new Image();
+  image.src = src;
+  await image.decode();
+  const scale = Math.min(1, 320 / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const pen = canvas.getContext("2d");
+  pen.fillStyle = "#fff";
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", .82);
+}
+
 async function handleContactPhoto(file) {
   const photo = await shrinkPhoto(file);
   if (!photo) return;
   selectedPhoto = photo;
+  photoTouched = true;
   updateContactPhotoPreview(selectedPhoto);
 }
 
@@ -931,6 +952,7 @@ async function handleProfilePhoto(file) {
   const photo = await shrinkPhoto(file);
   if (!photo) return;
   selectedProfilePhoto = photo;
+  photoTouched = true;
   updateProfilePhotoPreview(selectedProfilePhoto);
 }
 
@@ -961,7 +983,7 @@ function renderCompanies() {
       ${pageHeader("YOUR NETWORK", "Companies.",
         "Keep people, opportunities and research connected.",
         "Add company", "add-company")}
-      <input class="form-control" id="companySearch"
+      <input class="form-control" id="companySearch" aria-label="Find a company"
         placeholder="Search companies..." type="search">
       <div class="record-list" id="companyList">
         ${companies.length ? companies.map(companyCard).join("")
@@ -983,7 +1005,7 @@ function companyCard(c) {
     <article class="record-card" data-action="view-company" data-id="${esc(c.id)}">
       <div class="record-avatar">▦</div>
       <div class="record-info">
-        <strong>${esc(c.name)}</strong>
+        ${cardButton(c.name, "view-company", c.id)}
         <p>${esc(c.industry || "Industry not recorded")}</p>
         <small>${companyContacts(c.id).length} contacts ·
           ${data.applications.filter(a => a.companyId === c.id).length} applications</small>
@@ -1115,7 +1137,7 @@ function renderApplications() {
       ${pageHeader("YOUR CAREER JOURNEY", "Applications.",
         "Keep track of opportunities and next steps.",
         "Add application", "add-application")}
-      <input class="form-control" id="applicationSearch"
+      <input class="form-control" id="applicationSearch" aria-label="Find an application"
         placeholder="Search applications..." type="search">
       <div class="record-list" id="applicationList">
         ${records.length ? records.map(applicationCard).join("")
@@ -1136,7 +1158,7 @@ function applicationCard(a) {
     <article class="record-card" data-action="view-application" data-id="${esc(a.id)}">
       <div class="record-avatar">▣</div>
       <div class="record-info">
-        <strong>${esc(a.role || "Untitled position")}</strong>
+        ${cardButton(a.role || "Untitled position", "view-application", a.id)}
         <p>${esc(companyName(a.companyId))}</p>
         <small>${esc(a.submitted || "Date not recorded")}</small>
       </div>
@@ -1218,7 +1240,7 @@ function renderOutreach() {
       ${pageHeader("MEANINGFUL CONNECTIONS", "Outreach.",
         "Remember conversations, follow-ups and next steps.",
         "Add conversation", "add-outreach")}
-      <input class="form-control" id="outreachSearch"
+      <input class="form-control" id="outreachSearch" aria-label="Find a conversation"
         placeholder="Search conversations..." type="search">
       <div class="record-list" id="outreachList">
         ${records.length ? records.map(outreachCard).join("")
@@ -1240,7 +1262,7 @@ function outreachCard(o) {
     <article class="record-card" data-action="view-outreach" data-id="${esc(o.id)}">
       <div class="record-avatar">✉</div>
       <div class="record-info">
-        <strong>${esc(outreachContactName(o))}</strong>
+        ${cardButton(outreachContactName(o), "view-outreach", o.id)}
         <p>${esc(o.subject || o.type || "Conversation")}</p>
         <small>${esc(companyName(o.companyId))} · ${esc(o.date || "")}</small>
       </div>
@@ -1310,22 +1332,9 @@ function outreachStatus(o) {
     note: "note", bounced: "bounced", automatic: "automatic reply", other: "completed" })[o.direction] || "sent";
 }
 
-/* The date on a conversation and the follow-up on Today are the same reminder. */
+/* The follow-up on a conversation and the one on Today are the same reminder. */
 function syncOutreachFollowUp(o) {
-  let f = data.followUps.find(x => x.outreachId === o.id);
-  if (!o.followUpDate) {
-    if (f && f.status === "Open") f.status = "Skipped";
-    return;
-  }
-  if (!f) {
-    f = { id: "f-" + o.id, outreachId: o.id };
-    data.followUps.push(f);
-  }
-  Object.assign(f, {
-    contactId: o.contactId || "", due: o.followUpDate,
-    action: o.subject ? "Follow up: " + o.subject : "Follow up",
-    status: String(o.status).toLowerCase() === "completed" ? "Done" : "Open"
-  });
+  JuniperStore.syncFollowUp(data, o);
 }
 
 /* =========================================================
@@ -1347,12 +1356,14 @@ function openModal(kind, title, body, id = null, options = {}) {
 
   $("#recordForm").onsubmit = saveModalRecord;
 
+  stopVoice();
   if (!modal.open) modal.showModal();
 
   enhanceVoiceFields($("#modalBody"));
 }
 
 function closeModal() {
+  stopVoice();
   const modal = $("#recordModal");
   if (modal?.open) modal.close();
 
@@ -1364,6 +1375,8 @@ function closeModal() {
   if (form) form.onsubmit = null;
 }
 
+/* The Escape key closes the window without using a button. */
+$("#recordModal")?.addEventListener("close", stopVoice);
 $("#modalClose")?.addEventListener("click", closeModal);
 $("#modalCancel")?.addEventListener("click", closeModal);
 
@@ -1394,7 +1407,7 @@ function saveModalRecord(event) {
       ...(existing || {}),
       ...values,
       id: editingId || uid(),
-      photo: selectedPhoto,
+      photo: photoTouched ? selectedPhoto : existing?.photo || "",
       companyIds: contactCompanyIds(existing, values)
     };
     ["companyPick", "companyNew", "contactPhoto"].forEach(k => delete record[k]);
@@ -1474,7 +1487,7 @@ function saveModalRecord(event) {
     Object.keys(values).forEach(key => {
       data.profile[key] = values[key];
     });
-    data.profile.photo = selectedProfilePhoto;
+    if (photoTouched) data.profile.photo = selectedProfilePhoto;
   }
 
   else return;
@@ -1529,6 +1542,14 @@ async function deleteRecord(collection, id) {
     ? "Delete this contact? Past conversations stay, with the name kept on them. Open follow-ups are closed."
     : `Delete this ${labels[collection]}?`, "Delete")) return;
 
+  removeRecord(collection, id);
+  if (!saveData()) return;
+  detailView = null;
+  render();
+  notify("Record deleted.");
+}
+
+function removeRecord(collection, id) {
   if (collection === "companies") {
     data.contacts.forEach(c => {
       c.companyIds = normalizeCompanyIds(c).filter(x => x !== id);
@@ -1557,11 +1578,6 @@ async function deleteRecord(collection, id) {
   if (collection === "outreach") data.followUps = data.followUps.filter(f => f.outreachId !== id);
 
   data[collection] = data[collection].filter(x => x.id !== id);
-
-  if (!saveData()) return;
-  detailView = null;
-  render();
-  notify("Record deleted.");
 }
 
 /* =========================================================
@@ -1697,16 +1713,28 @@ function speechSupported() {
     "webkitSpeechRecognition" in window;
 }
 
+const VOICE_ERRORS = {
+  "not-allowed": "The microphone is blocked. Allow it in your browser settings, or type instead.",
+  "service-not-allowed": "Speech is turned off on this device. Use the microphone on your keyboard, or type instead.",
+  "audio-capture": "No microphone was found. You can type instead.",
+  "network": "Speech needs a connection. Your words so far are kept. You can type the rest.",
+  "no-speech": "Nothing was heard. Tap the microphone to try again, or type instead."
+};
+
+function stopVoice() {
+  if (activeRecognition) activeRecognition.stop();
+}
+
 function startVoiceInput(target) {
+  const wrapper = target.parentElement;
+  const status = $(".voice-status", wrapper), discard = $(".voice-discard", wrapper), button = $(".cleo-mic", wrapper);
+  const say = text => { status.textContent = text; status.hidden = !text; };
   if (!speechSupported()) {
-    notify("Voice input is not supported in this browser.");
+    say("Speaking does not work in this browser. Use the microphone on your keyboard, or type instead.");
     return;
   }
 
-  if (activeRecognition) {
-    activeRecognition.stop();
-    activeRecognition = null;
-  }
+  stopVoice();
 
   const Recognition = window.SpeechRecognition ||
     window.webkitSpeechRecognition;
@@ -1719,13 +1747,19 @@ function startVoiceInput(target) {
   recognition.interimResults = true;
 
   const original = target.value;
-  let finalText = "";
-
-  const button = target.parentElement.querySelector(".cleo-mic");
-  button?.classList.add("recording");
-  if (button) button.textContent = "■";
+  const name = button.dataset.name;
+  let finalText = "", problem = "", dropped = false;
+  const show = on => {
+    button.classList.toggle("recording", on);
+    button.textContent = on ? "■" : "🎙";
+    button.setAttribute("aria-label", on ? "Stop listening" : name);
+    button.title = on ? "Stop listening" : "Speak instead of typing";
+    if (!on && document.activeElement === discard) button.focus();
+    discard.hidden = !on;
+  };
 
   recognition.onresult = event => {
+    if (dropped) return;
     let interim = "";
 
     for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -1741,22 +1775,31 @@ function startVoiceInput(target) {
   };
 
   recognition.onerror = event => {
-    console.error("CLEO microphone:", event.error);
-    notify("Microphone error: " + event.error);
+    if (event.error === "aborted") return;
+    problem = VOICE_ERRORS[event.error] || "The microphone stopped. Your words so far are kept. You can type instead.";
+  };
+
+  discard.onclick = () => {
+    dropped = true;
+    target.value = original;
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+    recognition.stop();
   };
 
   recognition.onend = () => {
-    button?.classList.remove("recording");
-    if (button) button.textContent = "🎙";
+    show(false);
+    say(problem || (dropped ? "Discarded." : finalText ? "Stopped. Check the words before you save." : "Stopped."));
     if (activeRecognition === recognition) activeRecognition = null;
   };
 
   try {
     recognition.start();
-    notify("CLEO is listening...");
+    show(true);
+    say("Listening. Tap the square to stop.");
   } catch (error) {
     activeRecognition = null;
-    notify("Couldn't start microphone. Please try again.");
+    show(false);
+    say("The microphone could not start. Try again, or type instead.");
   }
 }
 
@@ -1781,7 +1824,10 @@ function enhanceVoiceFields(root = document) {
       button.className = "cleo-mic";
       button.textContent = "🎙";
       button.title = "Speak instead of typing";
-      button.setAttribute("aria-label", "Speak instead of typing");
+      const label = target.getAttribute("aria-label") || wrapper.parentNode.closest?.("label")?.firstChild?.textContent.trim() ||
+        (target.id === "quickEntryText" ? "what happened" : "this field");
+      button.dataset.name = "Speak instead of typing: " + label.replace(/\s*\*$/, "");
+      button.setAttribute("aria-label", button.dataset.name);
 
       button.onclick = () => {
         if (activeRecognition) {
@@ -1793,6 +1839,8 @@ function enhanceVoiceFields(root = document) {
       };
 
       wrapper.appendChild(button);
+      wrapper.insertAdjacentHTML("beforeend", `<button type="button" class="text-button voice-discard" hidden>Discard</button>
+        <span class="voice-status" role="status" hidden></span>`);
     });
 }
 
@@ -1965,6 +2013,7 @@ function installCleoAnimations() {
 
       .cleo-voice-wrapper {
         display: flex;
+        flex-wrap: wrap;
         align-items: flex-start;
         width: 100%;
         gap: 6px;
@@ -2070,6 +2119,8 @@ function initializeCleo() {
   }
 
   render();
+  showNotice();
+  watchFocus();
   startCleoActivities();
 
   console.log("CLEO initialized successfully.");
