@@ -10,7 +10,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
+  <script src="js/rules.js" defer></script>
+  <script src="js/store.js" defer></script>
+  <script src="js/quick-entry.js" defer></script>
+  <script src="js/sample.js" defer></script>
   <script src="js/app.js" defer></script>
+  <script src="js/rolodex.js" defer></script>
 </head>
 <body>
   <div class="app-shell" id="app" data-theme="forest">
@@ -26,6 +31,7 @@
         </select>
       </div>
     </header>
+    <div class="sample-bar" id="sampleBar" hidden></div>
     <section class="welcome">
       <div class="welcome-art" id="cleoAvatar">
         <img src="assets/cleo.webp" alt="Cleo, your tortoiseshell career companion" class="cleo-image" id="cleoImage">
@@ -41,7 +47,9 @@
     <div class="workspace">
       <aside class="sidebar">
         <span class="nav-label">WORKSPACE</span>
-        <button class="nav-item active" data-page="home"><span>⌂</span> Overview</button>
+        <button class="button button-primary nav-log" data-action="log">+ Log it</button>
+        <button class="nav-item active" data-page="today"><span>☀</span> Today</button>
+        <button class="nav-item" data-page="home"><span>⌂</span> Overview</button>
         <button class="nav-item" data-page="contacts"><span>▤</span> Rolodex</button>
         <button class="nav-item" data-page="companies"><span>▦</span> Companies</button>
         <button class="nav-item" data-page="applications"><span>▣</span> Applications</button>
@@ -50,12 +58,12 @@
       </aside>
       <main class="main-content" id="mainContent" aria-live="polite"><div class="loading">Getting things ready…</div></main>
     </div>
-    <nav class="mobile-nav">
-      <button class="active" data-page="home"><span>⌂</span>Home</button>
+    <nav class="mobile-nav" aria-label="Main">
+      <button class="active" data-page="today"><span>☀</span>Today</button>
       <button data-page="contacts"><span>▤</span>People</button>
-      <button data-page="companies"><span>▦</span>Companies</button>
+      <button class="mobile-log" data-action="log"><span>+</span>Log it</button>
       <button data-page="applications"><span>▣</span>Jobs</button>
-      <button data-page="outreach"><span>✉</span>Outreach</button>
+      <button data-action="more"><span>≡</span>More</button>
     </nav>
     <footer class="app-footer"><span>CLEO — Making the job search more human.</span><span>Built with a little attitude. ♡</span></footer>
   </div>

@@ -6,53 +6,43 @@
    Preserves existing workspace records.
 ========================================================= */
 
-const DB_KEY = "cleo.workspace.v2";
 const THEME_KEY = "cleo.theme";
+const R = JuniperRules;
 
-const EMPTY = {
-  contacts: [],
-  companies: [],
-  applications: [],
-  outreach: [],
-  profile: {
-    name: "",
-    preferredName: "",
-    photo: "",
-    location: "",
-    bio: "",
-    careerHistory: "",
-    education: "",
-    certifications: "",
-    skills: "",
-    strengths: "",
-    interests: "",
-    industries: "",
-    targetRoles: "",
-    careerGoals: "",
-    salaryMinimum: "",
-    salaryTarget: "",
-    workArrangement: "Flexible",
-    commute: "",
-    schedule: "",
-    exclusions: "",
-    dealbreakers: "",
-    writingStyle: "",
-    communicationStyle: "",
-    personalInterests: "",
-    additionalNotes: "",
-    resumeNotes: "",
-    discoveryEnabled: false,
-    memoryEnabled: true,
-    completedQuestions: [],
-    completedSections: []
+/* Some browsers refuse storage. Juniper then says so instead of losing records quietly. */
+let storageMissing = false;
+const browserStorage = (() => {
+  try {
+    localStorage.setItem("juniper.check", "1");
+    localStorage.removeItem("juniper.check");
+    return localStorage;
+  } catch (e) {
+    storageMissing = true;
+    const kept = {};
+    return {
+      getItem: k => (k in kept ? kept[k] : null),
+      setItem: (k, v) => { kept[k] = String(v); },
+      removeItem: k => { delete kept[k]; }
+    };
   }
-};
+})();
+
+/* Made-up people live under their own keys, never in the real workspace. */
+const sampleUser = (() => {
+  const asked = window.JUNIPER_SAMPLE ? (browserStorage.getItem("juniper.sample.user") || window.JUNIPER_SAMPLE)
+    : new URLSearchParams(location.search).get("sample");
+  return Object.prototype.hasOwnProperty.call(JuniperSamples.USERS, asked || "") ? asked : "";
+})();
+const store = sampleUser
+  ? JuniperStore.open(browserStorage, "juniper.sample." + sampleUser)
+  : JuniperStore.open(browserStorage, JuniperStore.MAIN_KEY, { legacyKey: JuniperStore.LEGACY_KEY });
+let storageProblem = null;
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 
 let data = loadData();
-let currentPage = "home";
+let currentPage = "today";
 let detailView = null;
 let modalKind = null;
 let editingId = null;
@@ -64,62 +54,43 @@ let toastTimer;
 let discoveryIndex = 0;
 
 function uid() {
-  return crypto.randomUUID
-    ? crypto.randomUUID()
-    : Date.now() + "-" + Math.random().toString(36).slice(2);
+  return JuniperStore.newId();
 }
 
 function today() {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 10);
+  return R.localDate();
 }
 
 function loadData() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(DB_KEY));
-    if (!saved) return structuredClone(EMPTY);
-
-    const result = { ...EMPTY, ...saved };
-
-    ["contacts", "companies", "applications", "outreach"].forEach(key => {
-      result[key] = Array.isArray(result[key]) ? result[key] : [];
-    });
-
-    result.profile = {
-      ...EMPTY.profile,
-      ...(result.profile || {})
-    };
-
-    result.profile.completedQuestions =
-      result.profile.completedQuestions || [];
-
-    result.profile.completedSections =
-      result.profile.completedSections || [];
-
-    result.contacts = result.contacts.map(c => ({
-      ...c,
-      id: c.id || uid(),
-      companyIds: normalizeCompanyIds(c)
-    }));
-
-    return result;
-  } catch (e) {
-    console.error("CLEO storage error:", e);
-    return structuredClone(EMPTY);
+  const result = store.load();
+  storageProblem = result.problem;
+  if (sampleUser && !result.problem && !result.data.contacts.length) {
+    const made = store.save(JuniperStore.normalize(JuniperSamples.build(sampleUser, R.localDate(), R)));
+    return made.data;
   }
+  return result.data;
 }
 
 function saveData() {
-  try {
-    localStorage.setItem(DB_KEY, JSON.stringify(data));
-    return true;
-  } catch (e) {
-    console.error(e);
-    notify("Unable to save. Browser storage may be full.");
-    return false;
+  const result = store.save(data);
+  data = result.data;
+  if (!result.ok) {
+    notify(result.reason === "unreadable"
+      ? "Not saved. Your saved data needs attention first."
+      : "Not saved. This browser's storage may be full.");
   }
+  return result.ok;
 }
+
+/* Another tab saved. Show its changes unless something is being typed here. */
+window.addEventListener("storage", event => {
+  if (event.key !== store.key || storageProblem) return;
+  const active = document.activeElement;
+  const typing = active && /INPUT|TEXTAREA/.test(active.tagName) && active.value;
+  if ($("#recordModal")?.open || typing) return;
+  data = loadData();
+  render();
+});
 
 function normalizeCompanyIds(c) {
   const ids = Array.isArray(c.companyIds) ? [...c.companyIds] : [];
@@ -132,6 +103,11 @@ function esc(v = "") {
     "&": "&amp;", "<": "&lt;", ">": "&gt;",
     '"': "&quot;", "'": "&#39;"
   })[c]);
+}
+
+/* Photos are only shown when they really are pictures. */
+function photoSrc(v) {
+  return /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v || "") ? v : "";
 }
 
 function notify(message) {
@@ -162,6 +138,12 @@ function companyName(id) {
 
 function contactName(id) {
   return getContact(id)?.name || "Contact not linked";
+}
+
+/* Keeps the name on past conversations after a contact is deleted. */
+function outreachContactName(o) {
+  return getContact(o.contactId)?.name ||
+    (o.contactName ? o.contactName + " (removed)" : "Contact not linked");
 }
 
 function statusLabel(s = "") {
@@ -197,7 +179,6 @@ function detail(label, value) {
 
 function installProfileNavigation() {
   const sidebar = $(".sidebar");
-  const mobile = $(".mobile-nav");
 
   if (sidebar && !sidebar.querySelector('[data-page="profile"]')) {
     const button = document.createElement("button");
@@ -207,18 +188,12 @@ function installProfileNavigation() {
     const bottom = $(".sidebar-bottom", sidebar);
     sidebar.insertBefore(button, bottom || null);
   }
-
-  if (mobile && !mobile.querySelector('[data-page="profile"]')) {
-    const button = document.createElement("button");
-    button.dataset.page = "profile";
-    button.innerHTML = "<span>◎</span> Profile";
-    mobile.appendChild(button);
-  }
 }
 
 function navigate(page) {
   currentPage = page;
   detailView = null;
+  lastChange = null;
   closeModal();
 
   $$("[data-page]").forEach(b =>
@@ -244,6 +219,7 @@ document.addEventListener("click", event => {
   const id = button.dataset.id || "";
 
   const actions = {
+    ...rolodexActions(id, button),
     "add-contact": () => openContactForm(),
     "edit-contact": () => openContactForm(id),
     "view-contact": () => viewContact(id),
@@ -257,7 +233,7 @@ document.addEventListener("click", event => {
     "add-outreach": () => openOutreachForm(),
     "edit-outreach": () => openOutreachForm(id),
     "view-outreach": () => viewOutreach(id),
-    "back-list": () => { detailView = null; render(); },
+    "back-list": () => { detailView = null; lastChange = null; render(); },
     "delete-contact": () => deleteRecord("contacts", id),
     "delete-company": () => deleteRecord("companies", id),
     "delete-application": () => deleteRecord("applications", id),
@@ -281,7 +257,13 @@ document.addEventListener("click", event => {
 ========================================================= */
 
 function render() {
+  if (storageProblem) {
+    renderRecovery();
+    return;
+  }
+  $("#app").dataset.view = currentPage;
   const pages = {
+    today: renderToday,
     home: renderHome,
     contacts: renderContacts,
     companies: renderCompanies,
@@ -289,7 +271,7 @@ function render() {
     outreach: renderOutreach,
     profile: renderProfile
   };
-  (pages[currentPage] || renderHome)();
+  (pages[currentPage] || renderToday)();
   enhanceVoiceFields($("#mainContent"));
 }
 
@@ -313,10 +295,9 @@ function emptyState(title, description) {
 ========================================================= */
 
 function renderHome() {
-  const followups = data.outreach.filter(o =>
-    o.status === "Follow-up needed" ||
-    (o.followUpDate && o.followUpDate <= today() && o.status !== "Completed")
-  ).length;
+  const followups = data.followUps.filter(f =>
+    f.status === "Open" && f.due && f.due <= today()).length +
+    data.outreach.filter(o => o.status === "Follow-up needed" && !o.followUpDate).length;
 
   const recent = [...data.applications]
 
@@ -416,7 +397,7 @@ function renderProfile() {
 
       <div class="profile-hero">
         <div class="profile-avatar" id="profileAvatarDisplay">
-          ${p.photo ? `<img class="profile-photo-image" src="${p.photo}" alt="Your profile photo">` : "♡"}
+          ${photoSrc(p.photo) ? `<img class="profile-photo-image" src="${photoSrc(p.photo)}" alt="Your profile photo">` : "♡"}
         </div>
         <div>
           <span class="eyebrow">YOUR CAREER COMPANION</span>
@@ -493,8 +474,10 @@ function renderProfile() {
           ${p.memoryEnabled ? "Pause memory" : "Enable memory"}
         </button>
       </div>
+      ${dataSection()}
     </section>`;
 
+  bindDataSection();
   $("#memoryToggle").onclick = () => {
     p.memoryEnabled = !p.memoryEnabled;
     saveData();
@@ -563,7 +546,7 @@ function openProfileForm() {
 
     <div class="profile-photo-control">
       <div class="profile-photo-preview" id="profilePhotoPreview">
-        ${p.photo ? `<img class="profile-photo-image" src="${p.photo}" alt="Profile photo preview">` : "<span>♡</span>"}
+        ${photoSrc(p.photo) ? `<img class="profile-photo-image" src="${photoSrc(p.photo)}" alt="Profile photo preview">` : "<span>♡</span>"}
       </div>
       <div class="profile-photo-actions">
         <strong>Profile photograph</strong>
@@ -774,6 +757,7 @@ function saveDiscoveryAnswer(question) {
   const answer = $("#discoveryAnswer")?.value.trim() || "";
   if (answer) {
     data.profile[question.field] = answer;
+    data.profile.discoveryAnswers[question.id] = answer;
     if (!data.profile.completedQuestions.includes(question.id)) {
       data.profile.completedQuestions.push(question.id);
     }
@@ -790,12 +774,18 @@ function saveDiscoveryAnswer(question) {
   }
 }
 
-function clearDiscovery() {
-  if (!confirm("Clear your saved discovery answers?")) return;
-  data.profile.completedQuestions = [];
-  saveData();
+async function clearDiscovery() {
+  if (!await askFirst("Clear your discovery answers? Answers you have since edited in your profile stay.", "Clear answers")) return;
+  const p = data.profile;
+  DISCOVERY_QUESTIONS.filter(q => p.completedQuestions.includes(q.id)).forEach(q => {
+    const recorded = p.discoveryAnswers[q.id];
+    if (recorded === undefined || p[q.field] === recorded) p[q.field] = "";
+  });
+  p.completedQuestions = [];
+  p.discoveryAnswers = {};
+  if (!saveData()) return;
   renderProfile();
-  notify("Discovery progress cleared.");
+  notify("Discovery answers cleared.");
 }
 
 function toggleDiscovery() {
@@ -834,7 +824,7 @@ function renderMemory() {
         <strong>${esc(label)}</strong><p>${esc(value)}</p>
       </div>`).join("") : emptyState("Nothing saved yet.", "Your profile information will appear here as you add it.")}
     <button type="button" class="button button-primary" id="memoryEdit">Edit my profile</button>
-  `);
+  `, null, { save: false });
 
   $("#memoryEdit").onclick = () => openProfileForm();
 }
@@ -880,9 +870,9 @@ function renderContacts() {
 function contactCard(c) {
   const companies = contactCompanies(c);
   return `
-    <article class="record-card" data-action="view-contact" data-id="${c.id}">
+    <article class="record-card" data-action="view-contact" data-id="${esc(c.id)}">
       <div class="record-avatar">
-        ${c.photo ? `<img src="${c.photo}" alt="">` : "♙"}
+        ${photoSrc(c.photo) ? `<img src="${photoSrc(c.photo)}" alt="">` : "♙"}
       </div>
       <div class="record-info">
         <strong>${esc(c.name || "Unnamed contact")}</strong>
@@ -893,137 +883,62 @@ function contactCard(c) {
     </article>`;
 }
 
-function viewContact(id) {
-  const c = getContact(id);
-  if (!c) return;
-
-  detailView = { type: "contact", id };
-  const companies = contactCompanies(c);
-
-  $("#mainContent").innerHTML = `
-    <section class="page">
-      <button class="text-button" data-action="back-list">← Back to Rolodex</button>
-      <div class="record-detail-heading">
-        <div class="record-avatar large">
-          ${c.photo ? `<img src="${c.photo}" alt="">` : "♙"}
-        </div>
-        <div>
-          <span class="eyebrow">CONTACT CARD</span>
-          <h1>${esc(c.name)}</h1>
-          <p>${esc(c.title || "Role not recorded")}</p>
-        </div>
-      </div>
-      <div class="detail-grid">
-        ${detail("Email", c.email)}
-        ${detail("Phone", c.phone)}
-        ${detail("Location", c.location)}
-        ${detail("Relationship", c.relationship)}
-        ${detail("Last contacted", c.lastContact)}
-      </div>
-      ${detail("Professional notes", c.notes)}
-      ${detail("Personal details and interests", c.personalNotes)}
-      <div class="section-heading"><h3>Linked companies</h3></div>
-      <div class="record-list">
-        ${companies.length ? companies.map(company => `
-          <button class="record-card" data-action="view-company" data-id="${company.id}">
-            <div class="record-info"><strong>${esc(company.name)}</strong></div>
-          </button>`).join("")
-          : emptyState("No linked companies.", "Link this person to a company.")}
-      </div>
-      <div class="section-heading"><h3>Conversation history</h3></div>
-      <div class="record-list">
-        ${data.outreach.filter(o => o.contactId === id).map(outreachCard).join("") ||
-          emptyState("No conversations recorded.", "Keep track of your next interaction.")}
-      </div>
-      <div class="detail-actions">
-        <button class="button button-primary" data-action="edit-contact" data-id="${id}">Edit contact</button>
-        <button class="button button-secondary" data-action="add-outreach" data-id="${id}">Record conversation</button>
-        <button class="button button-quiet" data-action="delete-contact" data-id="${id}">Delete</button>
-      </div>
-    </section>`;
-}
-
-function openContactForm(id = null) {
-  const c = id ? getContact(id) : {};
-  selectedPhoto = c.photo || "";
-
-  openModal("contact", id ? "Edit contact card" : "Add a contact", `
-    <div class="profile-photo-control">
-      <div class="profile-photo-preview" id="contactPhotoPreview">
-        ${c.photo ? `<img src="${c.photo}" alt="">` : "<span>♙</span>"}
-      </div>
-      <div class="profile-photo-actions">
-        <strong>Contact photograph</strong>
-        <button type="button" class="button button-secondary" id="chooseContactPhoto">Choose photo</button>
-        <button type="button" class="button button-secondary" id="useContactCamera">Use camera</button>
-        <button type="button" class="button button-quiet" id="removeContactPhoto">Remove photo</button>
-        <input type="file" id="contactPhotoInput" accept="image/*" hidden>
-        <input type="file" id="contactCameraInput" accept="image/*" capture="user" hidden>
-      </div>
-    </div>
-    <div class="form-grid">
-      ${field("Full name *", "name", c.name)}
-      ${field("Job title", "title", c.title)}
-      ${field("Email", "email", c.email)}
-      ${field("Phone", "phone", c.phone)}
-      ${field("Location", "location", c.location)}
-      ${field("Relationship", "relationship", c.relationship)}
-      ${area("Professional notes", "notes", c.notes)}
-      ${area("Personal details and interests", "personalNotes", c.personalNotes)}
-    </div>
-  `, id);
-
-  $("#chooseContactPhoto").onclick = () => $("#contactPhotoInput").click();
-  $("#useContactCamera").onclick = () => $("#contactCameraInput").click();
-  $("#contactPhotoInput").onchange = e => handleContactPhoto(e.target.files[0]);
-  $("#contactCameraInput").onchange = e => handleContactPhoto(e.target.files[0]);
-  $("#removeContactPhoto").onclick = () => {
-    selectedPhoto = "";
-    updateContactPhotoPreview("");
-  };
-}
-
-function handleContactPhoto(file) {
-  if (!file) return;
+/* A phone photo can be several megabytes. A small copy keeps storage from filling up. */
+async function shrinkPhoto(file) {
+  if (!file) return "";
   if (!file.type.startsWith("image/")) {
     notify("Please choose an image.");
-    return;
+    return "";
   }
-  const reader = new FileReader();
-  reader.onload = () => {
-    selectedPhoto = reader.result;
-    updateContactPhotoPreview(selectedPhoto);
-  };
-  reader.readAsDataURL(file);
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, 320 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const pen = canvas.getContext("2d");
+    pen.fillStyle = "#fff";
+    pen.fillRect(0, 0, canvas.width, canvas.height);
+    pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", .82);
+  } catch (e) {
+    notify("That photo could not be read. Try a JPEG or PNG.");
+    return "";
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function handleContactPhoto(file) {
+  const photo = await shrinkPhoto(file);
+  if (!photo) return;
+  selectedPhoto = photo;
+  updateContactPhotoPreview(selectedPhoto);
 }
 
 function updateContactPhotoPreview(src) {
   const preview = $("#contactPhotoPreview");
   if (!preview) return;
   preview.innerHTML = src
-    ? `<img src="${src}" alt="Contact photo preview">`
+    ? `<img src="${esc(photoSrc(src))}" alt="Contact photo preview">`
     : "<span>♙</span>";
 }
 
-function handleProfilePhoto(file) {
-  if (!file) return;
-  if (!file.type.startsWith("image/")) {
-    notify("Please choose an image.");
-    return;
-  }
-  const reader = new FileReader();
-  reader.onload = () => {
-    selectedProfilePhoto = reader.result;
-    updateProfilePhotoPreview(selectedProfilePhoto);
-  };
-  reader.readAsDataURL(file);
+async function handleProfilePhoto(file) {
+  const photo = await shrinkPhoto(file);
+  if (!photo) return;
+  selectedProfilePhoto = photo;
+  updateProfilePhotoPreview(selectedProfilePhoto);
 }
 
 function updateProfilePhotoPreview(src) {
   const preview = $("#profilePhotoPreview");
   if (!preview) return;
   preview.innerHTML = src
-    ? `<img class="profile-photo-image" src="${src}" alt="Profile photo preview">`
+    ? `<img class="profile-photo-image" src="${esc(photoSrc(src))}" alt="Profile photo preview">`
     : "<span>♡</span>";
 }
 
@@ -1065,7 +980,7 @@ function renderCompanies() {
 
 function companyCard(c) {
   return `
-    <article class="record-card" data-action="view-company" data-id="${c.id}">
+    <article class="record-card" data-action="view-company" data-id="${esc(c.id)}">
       <div class="record-avatar">▦</div>
       <div class="record-info">
         <strong>${esc(c.name)}</strong>
@@ -1102,7 +1017,7 @@ function viewCompany(id) {
       <div class="section-heading">
         <h3>People in your Rolodex</h3>
         <button class="button button-secondary"
-          data-action="link-existing-contact" data-id="${id}">
+          data-action="link-existing-contact" data-id="${esc(id)}">
           + Link existing contact
         </button>
       </div>
@@ -1119,9 +1034,9 @@ function viewCompany(id) {
 
       <div class="detail-actions">
         <button class="button button-primary"
-          data-action="edit-company" data-id="${id}">Edit company</button>
+          data-action="edit-company" data-id="${esc(id)}">Edit company</button>
         <button class="button button-quiet"
-          data-action="delete-company" data-id="${id}">Delete company</button>
+          data-action="delete-company" data-id="${esc(id)}">Delete company</button>
       </div>
     </section>`;
 }
@@ -1158,7 +1073,7 @@ function openLinkContacts(companyId) {
             <strong>${esc(c.name)}</strong>
             <p>${esc(c.title || "")}</p>
           </div>
-          <input type="checkbox" name="linkedContactIds" value="${c.id}">
+          <input type="checkbox" name="linkedContactIds" value="${esc(c.id)}">
         </label>`).join("")
         : emptyState("No available contacts.", "Everyone is already linked.")}
     </div>
@@ -1174,7 +1089,7 @@ function openLinkContacts(companyId) {
         contact.companyIds.push(companyId);
       }
     });
-    saveData();
+    if (!saveData()) return;
     closeModal();
     viewCompany(companyId);
     notify("Contacts linked successfully.");
@@ -1218,7 +1133,7 @@ function renderApplications() {
 
 function applicationCard(a) {
   return `
-    <article class="record-card" data-action="view-application" data-id="${a.id}">
+    <article class="record-card" data-action="view-application" data-id="${esc(a.id)}">
       <div class="record-avatar">▣</div>
       <div class="record-info">
         <strong>${esc(a.role || "Untitled position")}</strong>
@@ -1251,9 +1166,9 @@ function viewApplication(id) {
       ${detail("Notes", a.notes)}
       <div class="detail-actions">
         <button class="button button-primary"
-          data-action="edit-application" data-id="${id}">Edit</button>
+          data-action="edit-application" data-id="${esc(id)}">Edit</button>
         <button class="button button-quiet"
-          data-action="delete-application" data-id="${id}">Delete</button>
+          data-action="delete-application" data-id="${esc(id)}">Delete</button>
       </div>
     </section>`;
 }
@@ -1270,7 +1185,7 @@ function openApplicationForm(id = null) {
       ${choice("Status", "status",
         ["interested", "applied", "interview", "offer", "rejected", "withdrawn"],
         a.status || "interested")}
-      ${field("Application date", "submitted", a.submitted || today(), "date")}
+      ${field("Application date", "submitted", id ? a.submitted : today(), "date")}
       ${field("Job posting URL", "jobUrl", a.jobUrl, "url")}
       ${field("Source", "source", a.source)}
       ${area("Notes", "notes", a.notes)}
@@ -1322,14 +1237,14 @@ function renderOutreach() {
 
 function outreachCard(o) {
   return `
-    <article class="record-card" data-action="view-outreach" data-id="${o.id}">
+    <article class="record-card" data-action="view-outreach" data-id="${esc(o.id)}">
       <div class="record-avatar">✉</div>
       <div class="record-info">
-        <strong>${esc(contactName(o.contactId))}</strong>
+        <strong>${esc(outreachContactName(o))}</strong>
         <p>${esc(o.subject || o.type || "Conversation")}</p>
         <small>${esc(companyName(o.companyId))} · ${esc(o.date || "")}</small>
       </div>
-      <span class="status-pill">${esc(statusLabel(o.status))}</span>
+      <span class="status-pill">${esc(activityLabel(o))}</span>
     </article>`;
 }
 
@@ -1345,20 +1260,20 @@ function viewOutreach(id) {
       <span class="eyebrow">CONVERSATION RECORD</span>
       <h1>${esc(o.subject || "Conversation")}</h1>
       <div class="detail-grid">
-        ${detail("Contact", contactName(o.contactId))}
+        ${detail("Contact", outreachContactName(o))}
         ${detail("Company", companyName(o.companyId))}
         ${detail("Date", o.date)}
         ${detail("Type", o.type)}
-        ${detail("Status", statusLabel(o.status))}
+        ${detail("Status", activityLabel(o))}
         ${detail("Follow-up date", o.followUpDate)}
       </div>
       ${detail("Conversation notes", o.notes)}
       ${detail("Personal details to remember", o.personalNotes)}
       <div class="detail-actions">
         <button class="button button-primary"
-          data-action="edit-outreach" data-id="${id}">Edit conversation</button>
+          data-action="edit-outreach" data-id="${esc(id)}">Edit conversation</button>
         <button class="button button-quiet"
-          data-action="delete-outreach" data-id="${id}">Delete</button>
+          data-action="delete-outreach" data-id="${esc(id)}">Delete</button>
       </div>
     </section>`;
 }
@@ -1381,20 +1296,43 @@ function openOutreachForm(id = null) {
         o.type || "Email")}
       ${field("Date", "date", o.date || today(), "date")}
       ${choice("Status", "status",
-        ["drafted", "sent", "received", "replied", "Follow-up needed", "completed"],
-        o.status || "sent")}
+        [...new Set([outreachStatus(o), "drafted", "sent", "received", "replied", "Follow-up needed", "completed"])],
+        outreachStatus(o))}
       ${field("Follow-up date", "followUpDate", o.followUpDate, "date")}
       ${area("Conversation notes", "notes", o.notes)}
       ${area("Personal details to remember", "personalNotes", o.personalNotes,
         "Interests, important details and things to remember...")}
-    </div>`);
+    </div>`, id);
+}
+
+function outreachStatus(o) {
+  return o.status || ({ sent: "sent", reply: "replied", received: "received", draft: "drafted",
+    note: "note", bounced: "bounced", automatic: "automatic reply", other: "completed" })[o.direction] || "sent";
+}
+
+/* The date on a conversation and the follow-up on Today are the same reminder. */
+function syncOutreachFollowUp(o) {
+  let f = data.followUps.find(x => x.outreachId === o.id);
+  if (!o.followUpDate) {
+    if (f && f.status === "Open") f.status = "Skipped";
+    return;
+  }
+  if (!f) {
+    f = { id: "f-" + o.id, outreachId: o.id };
+    data.followUps.push(f);
+  }
+  Object.assign(f, {
+    contactId: o.contactId || "", due: o.followUpDate,
+    action: o.subject ? "Follow up: " + o.subject : "Follow up",
+    status: String(o.status).toLowerCase() === "completed" ? "Done" : "Open"
+  });
 }
 
 /* =========================================================
    MODAL SYSTEM
 ========================================================= */
 
-function openModal(kind, title, body, id = null) {
+function openModal(kind, title, body, id = null, options = {}) {
   const modal = $("#recordModal");
   if (!modal) return;
 
@@ -1403,6 +1341,9 @@ function openModal(kind, title, body, id = null) {
 
   $("#modalTitle").textContent = title;
   $("#modalBody").innerHTML = body;
+  $("#modalSave").hidden = options.save === false;
+  $("#modalSave").textContent = options.save || "Save changes";
+  $("#modalCancel").textContent = options.save === false ? "Close" : "Cancel";
 
   $("#recordForm").onsubmit = saveModalRecord;
 
@@ -1454,8 +1395,9 @@ function saveModalRecord(event) {
       ...values,
       id: editingId || uid(),
       photo: selectedPhoto,
-      companyIds: existing ? normalizeCompanyIds(existing) : []
+      companyIds: contactCompanyIds(existing, values)
     };
+    ["companyPick", "companyNew", "contactPhoto"].forEach(k => delete record[k]);
 
     if (existing) Object.assign(existing, record);
     else data.contacts.push(record);
@@ -1488,8 +1430,7 @@ function saveModalRecord(event) {
     const record = {
       ...(existing || {}),
       ...values,
-      id: editingId || uid(),
-      submitted: values.submitted || today()
+      id: editingId || uid()
     };
 
     if (existing) Object.assign(existing, record);
@@ -1498,26 +1439,38 @@ function saveModalRecord(event) {
 
   else if (modalKind === "outreach") {
     const existing = editingId ? getOutreach(editingId) : null;
+    const oldNote = String(existing?.personalNotes || "").trim();
     const record = {
       ...(existing || {}),
       ...values,
       id: editingId || uid(),
       date: values.date || today()
     };
+    /* A new status means a new direction. Otherwise what was logged stays exactly as it was. */
+    if (!existing || values.status !== outreachStatus(existing)) {
+      delete record.direction;
+      delete record.replyNeeded;
+      Object.assign(record, JuniperStore.upgradeOutreach(record));
+    } else if (!existing.status) delete record.status;
+    if (!existing || existing.date !== record.date) record.order = nextOrder(record.contactId, record.date);
 
-    if (existing) Object.assign(existing, record);
+    if (existing) data.outreach[data.outreach.indexOf(existing)] = record;
     else data.outreach.push(record);
+    syncOutreachFollowUp(record);
 
+    /* Editing a conversation updates its personal note on the contact. It never adds a second copy. */
     const contact = getContact(values.contactId);
-    if (contact && String(values.personalNotes || "").trim()) {
-      contact.personalNotes = [
-        contact.personalNotes,
-        values.personalNotes
-      ].filter(Boolean).join("\n\n");
+    const note = String(values.personalNotes || "").trim();
+    if (contact && note && note !== oldNote) {
+      const parts = String(contact.personalNotes || "").split("\n\n");
+      const at = oldNote ? parts.indexOf(oldNote) : -1;
+      if (at >= 0) parts[at] = note;
+      else if (!parts.includes(note)) parts.push(note);
+      contact.personalNotes = parts.filter(Boolean).join("\n\n");
     }
   }
 
-  else if (modalKind === "profile") {
+    else if (modalKind === "profile") {
     Object.keys(values).forEach(key => {
       data.profile[key] = values[key];
     });
@@ -1559,12 +1512,12 @@ function unlinkContact(contactId, companyId) {
   contact.companyIds = normalizeCompanyIds(contact)
     .filter(id => id !== companyId);
 
-  saveData();
+  if (!saveData()) return;
   viewCompany(companyId);
   notify("Contact unlinked.");
 }
 
-function deleteRecord(collection, id) {
+async function deleteRecord(collection, id) {
   const labels = {
     contacts: "contact",
     companies: "company",
@@ -1572,7 +1525,9 @@ function deleteRecord(collection, id) {
     outreach: "conversation"
   };
 
-  if (!confirm(`Delete this ${labels[collection]}?`)) return;
+  if (!await askFirst(collection === "contacts"
+    ? "Delete this contact? Past conversations stay, with the name kept on them. Open follow-ups are closed."
+    : `Delete this ${labels[collection]}?`, "Delete")) return;
 
   if (collection === "companies") {
     data.contacts.forEach(c => {
@@ -1587,14 +1542,23 @@ function deleteRecord(collection, id) {
   }
 
   if (collection === "contacts") {
+    const name = getContact(id)?.name || "";
     data.outreach.forEach(o => {
-      if (o.contactId === id) o.contactId = "";
+      if (o.contactId === id) { o.contactId = ""; o.contactName = name; }
+    });
+    data.followUps.forEach(f => {
+      if (f.contactId !== id) return;
+      f.contactId = "";
+      f.contactName = name;
+      if (f.status === "Open") f.status = "Skipped";
     });
   }
 
+  if (collection === "outreach") data.followUps = data.followUps.filter(f => f.outreachId !== id);
+
   data[collection] = data[collection].filter(x => x.id !== id);
 
-  saveData();
+  if (!saveData()) return;
   detailView = null;
   render();
   notify("Record deleted.");
@@ -1623,11 +1587,14 @@ function processQuickEntry() {
     <div class="detail-box">
       <span class="eyebrow">CLEO UNDERSTOOD</span>
       <h3>Here's what I organized.</h3>
-      <div class="detail-grid">
-        ${detail("Company", item.companyName || "Not identified")}
-        ${detail("Position", item.role || "Not identified")}
-        ${detail("Event", item.event)}
-        ${detail("Date", item.date)}
+      <p class="form-help">Change anything that is not right before you save.</p>
+      <div class="form-grid" id="quickEntryReview">
+        ${choice("What happened", "event", ["Job application", "Interview", "Outreach", "Conversation", "Career update"], item.event)}
+        ${field("Date", "date", item.date, "date")}
+        ${field("Company", "companyName", item.companyName)}
+        ${field("Position", "role", item.role)}
+        ${select("Person", "contactId", [{ value: "", label: "No one yet" },
+          ...data.contacts.map(c => ({ value: c.id, label: c.name }))], item.contactId)}
       </div>
       <p>${esc(item.summary)}</p>
       <div class="detail-actions">
@@ -1650,39 +1617,14 @@ function processQuickEntry() {
 }
 
 function organizeQuickEntry(text) {
-  const lower = text.toLowerCase();
-  const companyMatch = text.match(
-    /\b(?:applied\s+(?:to|at)|interview(?:ed)?\s+(?:with|at)|(?:at|with)\s+|company\s*[:=]\s*)([A-Z0-9][A-Za-z0-9&.' -]{1,55}?)(?=\s+(?:for|as|today|yesterday|on|and|but|because|where|who)\b|[,.!?]|$)/i
-  );
-  let roleMatch = text.match(
-    /\b(?:position|role|job|opening)\s+(?:of|as|for|at)\s+([^,.!?]+)/i
-  );
-  if (!roleMatch) {
-    roleMatch = text.match(
-      /\bapplied\s+(?:to|at)\s+.{1,55}?\s+for\s+(?:the\s+)?([^,.!?]+?)(?=\s+(?:at|with|today|yesterday|on)\b|[,.!?]|$)/i
-    );
-  }
-  let event = "Career update";
-  if (/\bapplied\b|\bapplication\b/i.test(lower)) event = "Job application";
-  else if (/\binterview\b/i.test(lower)) event = "Interview";
-  else if (/\bemailed\b|\bemail\b|\blinkedin\b|\bmessage\b/i.test(lower)) event = "Outreach";
-  else if (/\bmeeting\b|\bcoffee\b|\bspoke\b|\bcalled\b/i.test(lower)) event = "Conversation";
-  const date = /\byesterday\b/i.test(lower)
-    ? new Date(Date.now() - 86400000).toISOString().slice(0, 10)
-    : today();
-  return {
-    originalText: text,
-    companyName: companyMatch?.[1]?.trim().replace(/^["']|["']$/g, "") || "",
-    role: roleMatch?.[1]?.trim() || "",
-    date,
-    event,
-    summary: text
-  };
+  return JuniperQuickEntry.parse(text, today(), data, R);
 }
 
 function approveQuickEntry() {
   const item = pendingQuickEntry;
   if (!item) return;
+  $$("#quickEntryReview [name]").forEach(input => { item[input.name] = input.value.trim(); });
+  item.date = item.date || today();
 
   let company = null;
 
@@ -1726,12 +1668,13 @@ function approveQuickEntry() {
   } else {
     data.outreach.push({
       id: uid(),
-      contactId: "",
+      contactId: item.contactId || "",
       companyId: company?.id || "",
       subject: item.event,
-      type: "Quick Entry",
+      type: item.type,
       date: item.date,
-      status: "completed",
+      direction: item.event === "Outreach" ? item.direction : "other",
+      order: nextOrder(item.contactId || "", item.date),
       notes: item.summary,
       personalNotes: ""
     });
@@ -2111,7 +2054,7 @@ function initializeCleo() {
   installProfileNavigation();
   installCleoAnimations();
 
-  const theme = localStorage.getItem(THEME_KEY);
+  const theme = browserStorage.getItem(THEME_KEY);
   const app = $("#app");
   const themeSelect = $("#themeSelect");
 
@@ -2122,7 +2065,7 @@ function initializeCleo() {
 
     themeSelect.addEventListener("change", () => {
       app.dataset.theme = themeSelect.value;
-      localStorage.setItem(THEME_KEY, themeSelect.value);
+      browserStorage.setItem(THEME_KEY, themeSelect.value);
     });
   }
 
